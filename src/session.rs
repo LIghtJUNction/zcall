@@ -1300,7 +1300,7 @@ impl<'a, 'c> Session<'a, 'c> {
                     }
                 }
             }
-            wire::EventKind::BlockStart => {
+            wire::EventKind::BlockStart | wire::EventKind::ResponsesToolStart { .. } => {
                 let item = self
                     .current_item
                     .and_then(|slot| self.items.get(slot))
@@ -1320,6 +1320,12 @@ impl<'a, 'c> Session<'a, 'c> {
                     name: text(item.name)?,
                     item_id: text(item.item_id)?,
                 }
+            }
+            wire::EventKind::ResponsesToolCheck { .. } => {
+                return Err(Error::lifecycle(
+                    "Responses tool identity",
+                    "internal identity check cannot be emitted",
+                ));
             }
             wire::EventKind::Delta => EventData::Delta {
                 key,
@@ -1453,6 +1459,16 @@ impl<'a, 'c> Engine<'a, 'c> {
                 "content before the response started",
             ));
         }
+        if let wire::EventKind::ResponsesToolStart { custom }
+        | wire::EventKind::ResponsesToolCheck { custom } = raw.kind
+        {
+            if custom {
+                return Err(Error::unsupported("Responses custom tool"));
+            }
+            if raw.c.present {
+                return Err(Error::unsupported("Responses tool namespace"));
+            }
+        }
         let mut current = None;
         match raw.kind {
             wire::EventKind::Begin => {
@@ -1503,7 +1519,7 @@ impl<'a, 'c> Engine<'a, 'c> {
                 self.state.begun = true;
                 self.state.phase = CallState::Receiving;
             }
-            wire::EventKind::BlockStart => {
+            wire::EventKind::BlockStart | wire::EventKind::ResponsesToolStart { .. } => {
                 let call_id = if kind == BlockType::Tool {
                     event_text(payload, raw.a)?
                 } else {
@@ -1520,6 +1536,24 @@ impl<'a, 'c> Engine<'a, 'c> {
                     },
                 );
                 current = Some(self.open(key, kind, call_id, name, item_id)?);
+            }
+            wire::EventKind::ResponsesToolCheck { .. } => {
+                let slot = self.lookup(key, Some(BlockType::Tool)).ok_or_else(|| {
+                    Error::lifecycle("Responses tool identity", "tool was never started")
+                })?;
+                let item = self.items[slot];
+                for (field, incoming, stored) in [
+                    ("tool call id", raw.a, item.id),
+                    ("tool name", raw.b, item.name),
+                    ("tool item id", raw.item_id, item.item_id),
+                ] {
+                    if let Some(value) = event_text(payload, incoming)?
+                        && (!stored.present || !text_equals(value, bytes(self.aggregate, stored)))
+                    {
+                        return Err(Error::invalid(field, "identity changed during a tool call"));
+                    }
+                }
+                return Ok((false, Some(slot)));
             }
             wire::EventKind::ProviderBlock => {
                 if self.config.source.protocol != Protocol::AnthropicMessages {

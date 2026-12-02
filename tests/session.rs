@@ -1513,3 +1513,152 @@ fn original_uncached_and_canonical_input_coexist_without_double_counting() {
         "{output}"
     );
 }
+
+const RESPONSES_FUNCTION_TOOL: &str = concat!(
+    "event: response.created\ndata: {\"type\":\"response.created\",\"response\":{\"id\":\"response_9\",\"model\":\"model-x\",\"created_at\":9}}\n\n",
+    "event: response.output_item.added\ndata: {\"type\":\"response.output_item.added\",\"output_index\":0,\"item\":{\"type\":\"function_call\",\"id\":\"item_tool\",\"call_id\":\"call_a\",\"name\":\"lookup\",\"arguments\":\"\"}}\n\n",
+    "event: response.function_call_arguments.delta\ndata: {\"type\":\"response.function_call_arguments.delta\",\"output_index\":0,\"item_id\":\"item_tool\",\"name\":\"lookup\",\"delta\":\"{\\\"a\\\":\"}\n\n",
+    "event: response.function_call_arguments.delta\ndata: {\"type\":\"response.function_call_arguments.delta\",\"output_index\":0,\"item_id\":\"item_tool\",\"name\":\"lookup\",\"delta\":\"1}\"}\n\n",
+    "event: response.function_call_arguments.done\ndata: {\"type\":\"response.function_call_arguments.done\",\"output_index\":0,\"item_id\":\"item_tool\",\"name\":\"lookup\",\"arguments\":\"{\\\"a\\\":1}\"}\n\n",
+    "event: response.output_item.done\ndata: {\"type\":\"response.output_item.done\",\"output_index\":0,\"item\":{\"type\":\"function_call\",\"id\":\"item_tool\",\"status\":\"completed\",\"call_id\":\"call_a\",\"name\":\"lookup\",\"arguments\":\"{\\\"a\\\":1}\"}}\n\n",
+    "event: response.completed\ndata: {\"type\":\"response.completed\",\"response\":{\"id\":\"response_9\",\"model\":\"model-x\",\"status\":\"completed\",\"output\":[{\"type\":\"function_call\",\"id\":\"item_tool\",\"status\":\"completed\",\"call_id\":\"call_a\",\"name\":\"lookup\",\"arguments\":\"{\\\"a\\\":1}\"}]}}\n\n",
+);
+
+#[test]
+fn responses_function_tools_validate_identity_and_become_ready_once() {
+    for split in [1, 3, RESPONSES_FUNCTION_TOOL.len()] {
+        for pause in [false, true] {
+            let result = observe(
+                config(Protocol::OpenAiResponses),
+                RESPONSES_FUNCTION_TOOL.as_bytes(),
+                split,
+                pause,
+            );
+            assert!(result.error.is_none(), "{result:?}");
+            assert_eq!(result.starts, 1);
+            assert_eq!(result.snapshots, 3);
+            assert_eq!(result.tools.len(), 1);
+            assert_eq!(result.tools[0].1, "call_a");
+            assert_eq!(result.tools[0].2, "lookup");
+            assert_eq!(result.tools[0].3, br#"{"a":1}"#);
+            assert_eq!(result.terminals, [TurnOutcome::WaitingTools]);
+        }
+    }
+
+    for target in [Protocol::OpenAiResponses, Protocol::OpenAiChat] {
+        let (output, _) = encode(
+            Protocol::OpenAiResponses,
+            target,
+            RESPONSES_FUNCTION_TOOL.as_bytes(),
+            true,
+        )
+        .unwrap();
+        let result = observe(config(target), &output, 1, true);
+        assert!(result.error.is_none(), "{target:?}: {result:?}");
+        assert_eq!(result.tools.len(), 1);
+        assert_eq!(result.tools[0].1, "call_a");
+        assert_eq!(result.tools[0].2, "lookup");
+        assert_eq!(result.tools[0].3, br#"{"a":1}"#);
+        assert_eq!(result.terminals, [TurnOutcome::WaitingTools]);
+    }
+}
+
+#[test]
+fn responses_tool_identity_changes_fail_before_tool_readiness() {
+    for (before, after, field) in [
+        (
+            r#""item_id":"item_tool""#,
+            r#""item_id":"other_item""#,
+            "tool item id",
+        ),
+        (
+            r#""item_id":"item_tool","name":"lookup""#,
+            r#""item_id":"item_tool","name":"other_tool""#,
+            "tool name",
+        ),
+        (
+            r#""status":"completed","call_id":"call_a""#,
+            r#""status":"completed","call_id":"other_call""#,
+            "tool call id",
+        ),
+        (
+            r#""type":"function_call","id":"item_tool","status":"completed""#,
+            r#""type":"function_call","id":"other_item","status":"completed""#,
+            "tool item id",
+        ),
+        (
+            r#""status":"completed","call_id":"call_a","name":"lookup""#,
+            r#""status":"completed","call_id":"call_a","name":"other_tool""#,
+            "tool name",
+        ),
+    ] {
+        let input = RESPONSES_FUNCTION_TOOL.replacen(before, after, 1);
+        assert_ne!(input, RESPONSES_FUNCTION_TOOL);
+        for split in [1, input.len()] {
+            let result = observe(
+                config(Protocol::OpenAiResponses),
+                input.as_bytes(),
+                split,
+                true,
+            );
+            let error = result.error.unwrap();
+            assert_eq!(error.kind, ErrorKind::InvalidInput, "{result:?}");
+            assert_eq!(error.field, field, "{result:?}");
+            assert!(result.tools.is_empty(), "{result:?}");
+            assert_eq!(result.terminals, [TurnOutcome::LocalFailure]);
+        }
+    }
+}
+
+#[test]
+fn responses_tool_checks_require_a_started_tool() {
+    let input = RESPONSES_FUNCTION_TOOL.replacen(
+        r#""type":"response.function_call_arguments.delta","output_index":0"#,
+        r#""type":"response.function_call_arguments.delta","output_index":1"#,
+        1,
+    );
+    let result = observe(config(Protocol::OpenAiResponses), input.as_bytes(), 1, true);
+    let error = result.error.unwrap();
+    assert_eq!(error.kind, ErrorKind::Lifecycle);
+    assert_eq!(error.field, "Responses tool identity");
+    assert!(result.tools.is_empty());
+    assert_eq!(result.terminals, [TurnOutcome::LocalFailure]);
+}
+
+#[test]
+fn responses_custom_and_namespaced_tools_are_explicitly_unsupported() {
+    let custom_start = RESPONSES_FUNCTION_TOOL.replacen(
+        r#""type":"function_call","id":"item_tool""#,
+        r#""type":"custom_tool_call","id":"item_tool""#,
+        1,
+    );
+    let namespaced_start = RESPONSES_FUNCTION_TOOL.replacen(
+        r#""name":"lookup","arguments":"""#,
+        r#""name":"lookup","namespace":"tools","arguments":"""#,
+        1,
+    );
+    let custom_check = RESPONSES_FUNCTION_TOOL.replacen(
+        "response.function_call_arguments.delta",
+        "response.custom_tool_call_input.delta",
+        2,
+    );
+    let namespaced_check = RESPONSES_FUNCTION_TOOL.replacen(
+        r#""item_id":"item_tool","name":"lookup""#,
+        r#""item_id":"item_tool","name":"lookup","namespace":"tools""#,
+        1,
+    );
+    for (input, field) in [
+        (custom_start, "Responses custom tool"),
+        (namespaced_start, "Responses tool namespace"),
+        (custom_check, "Responses custom tool"),
+        (namespaced_check, "Responses tool namespace"),
+    ] {
+        assert_ne!(input, RESPONSES_FUNCTION_TOOL);
+        let result = observe(config(Protocol::OpenAiResponses), input.as_bytes(), 1, true);
+        let error = result.error.unwrap();
+        assert_eq!(error.kind, ErrorKind::Unsupported, "{result:?}");
+        assert_eq!(error.field, field, "{result:?}");
+        assert!(result.tools.is_empty(), "{result:?}");
+        assert_eq!(result.terminals, [TurnOutcome::LocalFailure]);
+    }
+}

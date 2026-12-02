@@ -2772,7 +2772,7 @@ fn insert_record<'a>(
                     v.owner += 1;
                 }
             }
-            ir::Record::Empty => {}
+            ir::Record::Empty | ir::Record::NativeTool { .. } => {}
         }
     }
     *used = needed;

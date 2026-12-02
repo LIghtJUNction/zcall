@@ -1599,3 +1599,51 @@ fn schema_dialects_and_provider_signatures_are_public_and_round_trip() {
     assert!(output.contains("parametersJsonSchema"));
     assert!(output.contains("\"thoughtSignature\":\"replacement\""));
 }
+
+#[test]
+fn inserting_extensions_preserves_responses_native_tool_declarations() {
+    let input = br#"{"model":"m","input":"hello","tools":[{"type":"custom","name":"lookup","format":{"type":"text"}}],"vendor_a":1}"#;
+    let mut tokens = TokenStorage::<128>::new();
+    let mut records = RecordStorage::<16>::new();
+    let mut request = Request::decode(
+        Protocol::OpenAiResponses.into(),
+        input,
+        &mut tokens,
+        &mut records,
+        Limits::default(),
+    )
+    .unwrap();
+    let key = Json::parse(br#""vendor_b""#, &mut tokens, Limits::default()).unwrap();
+    let value = Json::parse(b"2", &mut tokens, Limits::default()).unwrap();
+    request.add_extension(key, value).unwrap();
+    assert_eq!(collect_text(&request), "hello");
+    assert_eq!(request.extensions().count(), 2);
+
+    let mut output = [0; 4096];
+    let report = request
+        .encode(
+            Protocol::OpenAiResponses.into(),
+            &mut output,
+            &mut [],
+            &mut tokens,
+            context(),
+            Policy::default(),
+        )
+        .unwrap();
+    assert!(!report.has_losses());
+    let encoded = std::str::from_utf8(&output[..report.written]).unwrap();
+    assert!(
+        encoded.contains(r#""tools":[{"type":"custom","name":"lookup","format":{"type":"text"}}]"#)
+    );
+    let mut decoded_records = RecordStorage::<16>::new();
+    let decoded = Request::decode(
+        Protocol::OpenAiResponses.into(),
+        &output[..report.written],
+        &mut tokens,
+        &mut decoded_records,
+        Limits::default(),
+    )
+    .unwrap();
+    assert_eq!(collect_text(&decoded), "hello");
+    assert_eq!(decoded.extensions().count(), 2);
+}
