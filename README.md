@@ -25,7 +25,7 @@ request decompression. See
 
 ```toml
 [dependencies]
-zcall = { version = "0.4.3", default-features = false }
+zcall = { version = "0.4.4", default-features = false }
 ```
 
 Development follows the canonical zconv Git default branch, with its exact source recorded in Cargo.lock. The 0.4.3 registry package pins `zconv = "=0.4.3"`. Both declarations disable default features.

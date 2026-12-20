@@ -1,5 +1,7 @@
 # Changelog
 
+## 0.4.4
+
 ## 0.4.3
 
 - Keep stream encoding compatible with zconv 0.4.3 and its Gemini chat history configuration.
