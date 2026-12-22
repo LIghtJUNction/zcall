@@ -12,4 +12,4 @@ dependencies = [
 [[package]]
 name = "zconv"
 version = "0.5.0"
-source = "git+https://github.com/LIghtJUNction/zconv.git#601df6b3e7a2005b91956ae7b0ef7f6adef0c450"
+source = "git+https://github.com/LIghtJUNction/zconv.git#16fbf9fd0fa255c632b5114f006008aa5df91af9"
